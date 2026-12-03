@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.1.2
+
+[compare changes](https://github.com/wan-kong/frpc/compare/v0.1.1...v0.1.2)
+
+### 🚀 Enhancements
+
+- **ui:** Redesign app UI and workspace layout ([2255f6e](https://github.com/wan-kong/frpc/commit/2255f6e))
+
+### 📖 Documentation
+
+- Update readme ([0a18d1e](https://github.com/wan-kong/frpc/commit/0a18d1e))
+
 ## v0.1.1
 
 [compare changes](https://github.com/wan-kong/frpc/compare/v0.1.0...v0.1.1)
