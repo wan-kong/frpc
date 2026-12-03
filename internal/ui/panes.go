@@ -1,6 +1,10 @@
 package ui
 
-import u "github.com/egoist/mygo/ui"
+import (
+	"fmt"
+
+	u "github.com/egoist/mygo/ui"
+)
 
 const (
 	sidebarDefault   float32 = 220
@@ -23,20 +27,58 @@ func (a *App) workspace(c *u.Context) {
 	u.Column(c).Fill().MinHeight(0).Children(func() {
 		u.Column(c).Grow(1).FillWidth().MinHeight(0).Children(func() { a.workspaceContent(c) })
 		u.Divider(c)
-		u.Row(c).FillWidth().Height(28).Shrink(0).Padding(0, 8).AlignItems(u.Center).Background(c.Theme().Surface).Label("状态栏").Children(func() {
+		u.Row(c).FillWidth().Height(28).Shrink(0).Padding(0, 12, 0, 8).Gap(8).AlignItems(u.Center).Background(c.Theme().Surface).Label("状态栏").Children(func() {
+			a.statusBarSummary(c)
 			u.Spacer(c)
 			_, hasProfile := a.current()
 			hint := "显示日志"
-			tint := c.Theme().TextMuted
-			if a.ShowLogs && hasProfile {
+			active := a.ShowLogs && hasProfile
+			if active {
 				hint = "隐藏日志"
-				tint = c.Theme().Accent
 			}
-			u.Button(c, "").Size(24, 24).Shrink(0).Padding(0).Background(u.Transparent).BorderColor(u.Transparent).Label("切换日志").Tooltip(hint).Disabled(!hasProfile).OnClick(a.ToggleLogs).Children(func() {
-				u.Icon(c, logIcon).Size(14, 14).TextColor(tint)
-			})
+			ghostIconButton(c, logIcon, "切换日志", hint, active).Disabled(!hasProfile).OnClick(a.ToggleLogs)
 		})
 	})
+}
+
+func (a *App) statusBarSummary(c *u.Context) {
+	theme := c.Theme()
+	if a.Notice != "" {
+		u.Text(c, a.Notice).FontSize(11.5).TextColor(theme.TextMuted).SingleLine().MinWidth(0)
+		return
+	}
+	if p, ok := a.current(); ok {
+		rt := a.Runtime[p.ID]
+		label := ProcessLabel(rt)
+		hasErr := rt.Error != "" || rt.SessionError != ""
+		tint := statusTint(theme, label, hasErr)
+		hollow := !rt.Running() && !hasErr && rt.Process != "failed"
+		statusDot(c, tint, hollow)
+		u.Text(c, label).FontSize(11.5).TextColor(tint).SingleLine()
+		meta := fmt.Sprintf("%d 条隧道", len(p.Tunnels))
+		if len(p.Visitors) > 0 {
+			meta = fmt.Sprintf("%d 条隧道 · %d 个访问者", len(p.Tunnels), len(p.Visitors))
+		}
+		if a.Selection.Len() > 0 {
+			meta += fmt.Sprintf(" · 已选 %d 项", a.Selection.Len())
+		}
+		u.Text(c, "·").FontSize(11.5).TextColor(theme.TextMuted).Opacity(0.55).SingleLine()
+		u.Text(c, meta).FontSize(11.5).FontFeatures("tnum").TextColor(theme.TextMuted).SingleLine()
+		return
+	}
+	if len(a.State.Profiles) > 0 {
+		running := 0
+		for _, p := range a.State.Profiles {
+			if a.Runtime[p.ID].Running() {
+				running++
+			}
+		}
+		summary := fmt.Sprintf("共 %d 个连接 · %d 个运行中", len(a.State.Profiles), running)
+		if a.Selection.Len() > 0 {
+			summary += fmt.Sprintf(" · 已选 %d 项", a.Selection.Len())
+		}
+		u.Text(c, summary).FontSize(11.5).FontFeatures("tnum").TextColor(theme.TextMuted).SingleLine()
+	}
 }
 
 func (a *App) tunnelPane(c *u.Context) {

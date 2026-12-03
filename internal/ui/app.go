@@ -259,9 +259,6 @@ func (a *App) View(c *u.Context) {
 			u.Split(c, &a.SidebarWidth, func() { a.sidebar(c) }, func() { a.workspace(c) }).Grow(1).OnChange(func() { a.SidebarWidth = clampPane(a.SidebarWidth, sidebarMinimum, sidebarMaximum) })
 		}
 		a.draftMenu(c)
-		if a.Notice != "" {
-			u.Text(c, a.Notice).FontSize(12).TextColor(c.Theme().TextMuted).Padding(8, 16).MaxHeight(60)
-		}
 	})
 	a.updateModal(c)
 	a.profileModal(c)
@@ -274,14 +271,39 @@ func (a *App) View(c *u.Context) {
 	a.moveModal(c)
 	u.Modal(c, &a.CompactInspector, func() { a.inspector(c) })
 }
+func (a *App) attentionCount() int {
+	count := 0
+	now := time.Now()
+	for _, p := range a.State.Profiles {
+		rt := a.Runtime[p.ID]
+		if rt.Process == "failed" || rt.Error != "" || rt.SessionError != "" {
+			count++
+			continue
+		}
+		if rt.Running() && rt.AppliedRevision != p.Revision {
+			count++
+			continue
+		}
+		if rt.Running() && (rt.ObservedAt.IsZero() || now.Sub(rt.ObservedAt) > 10*time.Second) {
+			count++
+		}
+	}
+	return count
+}
 func (a *App) sidebar(c *u.Context) {
-	u.Column(c).Fill().Background(c.Theme().Surface).Padding(12, 8, 8, 8).Gap(4).Label("连接侧栏").Children(func() {
-		iconButton(c, "添加连接", addIcon).Disabled(a.Busy).OnClick(func() { a.EditProfile("") })
-		u.Text(c, "连接").FontSize(12).TextColor(c.Theme().TextMuted).Padding(4, 4)
+	theme := c.Theme()
+	addBg := theme.Background
+	if theme.Dark {
+		addBg = theme.SurfaceHover
+	}
+	u.Column(c).Fill().Background(theme.Surface).Padding(12, 10, 8, 10).Gap(2).Label("连接侧栏").Children(func() {
+		iconButton(c, "添加连接", addIcon).FillWidth().Height(30).Background(addBg).Margin(0, 0, 8, 0).Disabled(a.Busy).OnClick(func() { a.EditProfile("") })
 		if len(a.State.Profiles) > 0 {
-			a.scopeButton(c, "全部连接", "all")
-			a.scopeButton(c, "需要关注", "attention")
-			u.Scroll(c).Grow(1).Children(func() {
+			u.Text(c, "概览").FontSize(11).FontWeight(600).TextColor(theme.TextMuted).Padding(4, 8, 2, 8)
+			a.scopeButton(c, "全部连接", "all", allConnectionsIcon, len(a.State.Profiles), false)
+			attn := a.attentionCount()
+			a.scopeButton(c, "需要关注", "attention", attentionIcon, attn, attn > 0)
+			u.Scroll(c).Grow(1).Margin(4, 0, 0, 0).Children(func() {
 				group := "\x00"
 				for _, p := range a.State.Profiles {
 					if p.Group != group {
@@ -290,76 +312,97 @@ func (a *App) sidebar(c *u.Context) {
 						if label == "" {
 							label = "我的连接"
 						}
-						u.Text(c, label).FontSize(12).TextColor(c.Theme().TextMuted).Padding(6, 4)
+						u.Text(c, label).FontSize(11).FontWeight(600).TextColor(theme.TextMuted).Padding(10, 8, 4, 8)
 					}
 					rt := a.Runtime[p.ID]
-					marker := "○"
-					if rt.Running() {
-						marker = "●"
-					}
-					if rt.Process == "failed" || rt.Error != "" || rt.SessionError != "" {
-						marker = "!"
-					}
 					label := ProcessLabel(rt)
-					tint := statusTint(c.Theme(), label, rt.Error != "")
-					if a.Selected == p.ID {
-						tint = c.Theme().AccentText
-					}
-					button := u.Button(c.Key(p.ID), "").Label(p.Name+"，"+label).FillWidth().Children(func() {
-						u.Text(c, marker).TextColor(tint).Width(12)
-						u.Text(c, p.Name).SingleLine().Grow(1)
-					}).Margin(0, 0, 4, 0)
-
-					if a.Selected == p.ID {
-						button.Background(c.Theme().Accent).TextColor(c.Theme().AccentText).BorderColor(c.Theme().Accent)
-					}
-					button.OnClick(func() { a.SelectScope(p.ID); a.Refresh() })
+					hasErr := rt.Process == "failed" || rt.Error != "" || rt.SessionError != ""
+					tint := statusTint(theme, label, hasErr)
+					hollow := !rt.Running() && !hasErr
+					selected := a.Selected == p.ID
+					navRow(c.Key(p.ID), selected, p.Name+"，"+label, func(fg u.Color) {
+						statusDot(c, tint, hollow)
+						nameEl := u.Text(c, p.Name).SingleLine().Grow(1).MinWidth(0).TextColor(fg)
+						if selected {
+							nameEl.FontWeight(600)
+						}
+						if n := len(p.Tunnels); n > 0 {
+							countFg := theme.TextMuted
+							if selected {
+								countFg = fg
+							}
+							u.Text(c, strconv.Itoa(n)).Font("monospace").FontFeatures("tnum").FontSize(11).TextColor(countFg).SingleLine()
+						}
+					}).Margin(0, 0, 2, 0).OnClick(func() { a.SelectScope(p.ID); a.Refresh() })
 				}
 			})
 		} else {
-			u.Text(c, "还没有连接").TextColor(c.Theme().TextMuted).Padding(12, 8).Grow(1)
+			u.Column(c).Grow(1).Padding(16, 8).Gap(4).Children(func() {
+				u.Text(c, "还没有连接").FontSize(12).TextColor(theme.TextMuted)
+			})
 		}
-		kernel := u.Button(c, "frp 内核").FillWidth()
-		if a.Selected == "cores" {
-			kernel.Background(c.Theme().Accent).TextColor(c.Theme().AccentText)
-		}
-		kernel.OnClick(func() { a.SelectScope("cores") })
+		u.Divider(c).Margin(6, 0, 4, 0)
+		coreSelected := a.Selected == "cores"
+		navRow(c.Key("nav-cores"), coreSelected, "frp 内核", func(fg u.Color) {
+			u.Icon(c, coreIcon).Size(14, 14).Shrink(0).TextColor(fg)
+			el := u.Text(c, "frp 内核").SingleLine().Grow(1).TextColor(fg)
+			if coreSelected {
+				el.FontWeight(600)
+			}
+		}).OnClick(func() { a.SelectScope("cores") })
 		version := mygo.App.Version()
 		versionLabel := "开发版"
 		if version != "" {
-			versionLabel = "版本 v" + strings.TrimPrefix(version, "v")
+			versionLabel = "v" + strings.TrimPrefix(version, "v")
 		}
-		u.Row(c).FillWidth().Shrink(0).AlignItems(u.Center).Padding(6, 4).Gap(8).Children(func() {
-			u.Text(c, versionLabel).MinWidth(0).SingleLine().FontSize(12).TextColor(c.Theme().TextMuted).Label("应用版本：" + versionLabel)
+		u.Row(c).FillWidth().Shrink(0).AlignItems(u.Center).Padding(6, 4, 2, 8).Gap(2).Children(func() {
+			u.Text(c, versionLabel).MinWidth(0).SingleLine().Font("monospace").FontSize(11).TextColor(theme.TextMuted).Label("应用版本：" + versionLabel)
 			u.Spacer(c)
-			u.Button(c, "").Size(16, 16).Shrink(0).Padding(0).Background(u.Transparent).BorderColor(u.Transparent).TextColor(c.Theme().TextMuted).Label("打开设置").Tooltip("打开设置").OnClick(a.OpenSettings).Children(func() {
-				u.Icon(c, settingsIcon).Size(16, 16).Shrink(0)
-			})
+			ghostIconButton(c, settingsIcon, "打开设置", "打开设置", false).OnClick(a.OpenSettings)
 			services := c.Services()
-			u.Button(c, "").Size(16, 16).Shrink(0).Padding(0).Background(u.Transparent).BorderColor(u.Transparent).TextColor(c.Theme().TextMuted).Label("打开 GitHub 仓库").Tooltip("打开 GitHub 仓库").OnClick(func() {
+			ghostIconButton(c, githubIcon, "打开 GitHub 仓库", "打开 GitHub 仓库", false).OnClick(func() {
 				services.OpenURL("https://github.com/wan-kong/frpc")
-			}).Children(func() {
-				u.Icon(c, githubIcon).Size(16, 16).Shrink(0)
 			})
 			themeLabel, themeIcon := "切换到深色", moonIcon
 			if a.Dark {
 				themeLabel, themeIcon = "切换到浅色", sunIcon
 			}
-			u.Button(c, "").Size(16, 16).Shrink(0).Padding(0).Background(u.Transparent).BorderColor(u.Transparent).Label(themeLabel).Tooltip(themeLabel).Disabled(a.Busy).OnClick(a.ToggleAppearance).Children(func() {
-				u.Icon(c, themeIcon).Size(16, 16).Shrink(0)
-			})
+			ghostIconButton(c, themeIcon, themeLabel, themeLabel, false).Disabled(a.Busy).OnClick(a.ToggleAppearance)
 		})
 	})
 }
-func (a *App) scopeButton(c *u.Context, label, id string) {
-	button := u.Button(c, label).FillWidth()
-	if a.Selected == id {
-		button.Background(c.Theme().Accent).TextColor(c.Theme().AccentText)
-	}
-	button.OnClick(func() { a.SelectScope(id) })
+func (a *App) scopeButton(c *u.Context, label, id string, icon *u.SVG, count int, alert bool) {
+	theme := c.Theme()
+	selected := a.Selected == id
+	navRow(c.Key("scope-"+id), selected, label, func(fg u.Color) {
+		iconTint := theme.TextMuted
+		if selected {
+			iconTint = fg
+		} else if alert {
+			iconTint = theme.Warning
+		}
+		u.Icon(c, icon).Size(14, 14).Shrink(0).TextColor(iconTint)
+		el := u.Text(c, label).SingleLine().Grow(1).TextColor(fg)
+		if selected {
+			el.FontWeight(600)
+		}
+		if count > 0 {
+			cFg := theme.TextMuted
+			cBg := badgeBg(theme.Dark)
+			if alert {
+				cFg = theme.Warning
+				cBg = warningSoftBg(theme.Dark)
+			} else if selected {
+				cFg = fg
+				cBg = u.Transparent
+			}
+			countBadge(c, strconv.Itoa(count), cFg, cBg)
+		}
+	}).Margin(0, 0, 2, 0).OnClick(func() { a.SelectScope(id) })
 }
 func (a *App) workspaceContent(c *u.Context) {
-	u.Column(c).Fill().Children(func() {
+	theme := c.Theme()
+	u.Column(c).Fill().Background(theme.Background).Children(func() {
 		if a.Selected == "cores" {
 			a.cores(c)
 			return
@@ -374,32 +417,34 @@ func (a *App) workspaceContent(c *u.Context) {
 		} else if a.Selected == "attention" {
 			title = "需要关注"
 		}
-		u.Row(c).Padding(16).Gap(8).AlignItems(u.Center).Children(func() {
-			u.Text(c, title).FontSize(20).Bold().Grow(1)
-			if len(a.State.Profiles) > 0 {
-				if u.SearchField(c, &a.Search).Placeholder("搜索名称").Width(210).Bind(&a.SearchHandle).Changed() {
-					a.Selection.Clear()
-					a.SelectedRow = -1
-				}
-				iconButton(c, "检查器", inspectorIcon).OnClick(func() { width, _ := c.Size(); a.ToggleInspector(width) })
-			}
-		})
 		if len(a.State.Profiles) == 0 {
-			u.Column(c).Grow(1).Center().Gap(12).Children(func() {
+			u.Column(c).Grow(1).Center().Gap(12).Padding(24).Children(func() {
 				u.Text(c, "先添加一个连接").FontSize(20).Bold()
-				u.Text(c, "填写 frps 服务器地址和 Token，再把本机的服务添加为隧道。").TextColor(c.Theme().TextMuted)
-				u.Text(c, "还没有服务器？先在一台有公网 IP 的电脑上运行 frps。").FontSize(12).TextColor(c.Theme().TextMuted)
-				u.Row(c).Gap(8).Children(func() {
+				u.Text(c, "填写 frps 服务器地址和 Token，再把本机的服务添加为隧道。").TextColor(theme.TextMuted)
+				u.Text(c, "还没有服务器？先在一台有公网 IP 的电脑上运行 frps。").FontSize(12).TextColor(theme.TextMuted)
+				u.Row(c).Gap(8).Margin(4, 0, 0, 0).Children(func() {
 					primaryIconButton(c, "添加连接", addIcon).Disabled(a.Busy).OnClick(func() { a.EditProfile("") })
 					iconButton(c, "导入 frpc.toml", importIcon).Disabled(a.Busy).OnClick(a.ImportDialog)
 				})
 			})
 			return
 		}
-		if has {
-			rt := a.Runtime[p.ID]
-			u.Row(c).Padding(0, 16, 12, 16).Gap(8).AlignItems(u.Center).Children(func() {
-				u.Text(c, domain.Endpoint(p.ServerAddr, p.ServerPort)).Font("monospace").TextColor(c.Theme().TextMuted).Grow(1)
+		// Band 1: Profile identity, live state, endpoint, and primary connection controls.
+		u.Row(c).FillWidth().Padding(14, 16, 10, 16).Gap(12).AlignItems(u.Center).Children(func() {
+			u.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+				u.Row(c).AlignItems(u.Center).Gap(8).MinWidth(0).Children(func() {
+					u.Text(c, title).FontSize(18).Bold().SingleLine().MinWidth(0)
+					if has {
+						rt := a.Runtime[p.ID]
+						statusPill(c, ProcessLabel(rt), rt.Error != "" || rt.SessionError != "")
+					}
+				})
+				if has {
+					u.Text(c, domain.Endpoint(p.ServerAddr, p.ServerPort)).Font("monospace").FontFeatures("tnum").FontSize(12).TextColor(theme.TextMuted).SingleLine()
+				}
+			})
+			if has {
+				rt := a.Runtime[p.ID]
 				if rt.Running() {
 					iconButton(c, "停止", stopIcon).Disabled(a.Busy).OnClick(func() {
 						a.RunProfile("正在停止连接", p, app.StopProfile{})
@@ -409,23 +454,36 @@ func (a *App) workspaceContent(c *u.Context) {
 						a.RunProfile("正在启动连接", p, app.StartProfile{})
 					})
 				}
-				u.Button(c, "编辑连接").Disabled(a.Busy).OnClick(func() { a.EditProfile(p.ID) })
-				u.Button(c, "查看配置").Disabled(!has || a.Busy).OnClick(a.OpenRaw)
-			})
-
+				iconButton(c, "编辑连接", editIcon).Disabled(a.Busy).OnClick(func() { a.EditProfile(p.ID) })
+				iconButton(c, "查看配置", configIcon).Disabled(!has || a.Busy).OnClick(a.OpenRaw)
+			}
+		})
+		if has {
+			rt := a.Runtime[p.ID]
 			if rt.SessionError != "" {
-				u.Text(c, rt.SessionError).TextColor(c.Theme().Danger).Padding(0, 16, 8, 16).MaxHeight(70)
+				u.Box(c).FillWidth().Padding(0, 16, 8, 16).Children(func() {
+					u.Row(c).FillWidth().Padding(8, 12).Radius(6).Background(dangerSoftBg(theme.Dark)).Border(1, dangerSoftBorder(theme.Dark)).Children(func() {
+						u.Text(c, rt.SessionError).FontSize(12).TextColor(theme.Danger).Wrap().MaxHeight(64)
+					})
+				})
 			}
 			if rt.Error != "" {
-				u.Text(c, rt.Error).TextColor(c.Theme().Danger).Padding(0, 16, 8, 16)
+				u.Box(c).FillWidth().Padding(0, 16, 8, 16).Children(func() {
+					u.Row(c).FillWidth().Padding(8, 12).Radius(6).Background(dangerSoftBg(theme.Dark)).Border(1, dangerSoftBorder(theme.Dark)).Children(func() {
+						u.Text(c, rt.Error).FontSize(12).TextColor(theme.Danger).Wrap()
+					})
+				})
 			}
 			if rt.Running() && rt.AppliedRevision != p.Revision {
-				u.Row(c).Padding(0, 16, 8, 16).Gap(8).Children(func() {
-					u.Text(c, "有更改尚未应用").Grow(1)
-					u.Button(c, "应用更改").Disabled(a.Busy).OnClick(func() { a.RunProfile("正在应用配置", p, app.ApplyProfile{}) })
+				u.Box(c).FillWidth().Padding(0, 16, 8, 16).Children(func() {
+					u.Row(c).FillWidth().Padding(6, 12).Gap(8).AlignItems(u.Center).Radius(6).Background(warningSoftBg(theme.Dark)).Border(1, warningSoftBorder(theme.Dark)).Children(func() {
+						u.Text(c, "有更改尚未应用到运行中的连接").FontSize(12).TextColor(theme.Warning).Grow(1)
+						u.Button(c, "应用更改").Disabled(a.Busy).OnClick(func() { a.RunProfile("正在应用配置", p, app.ApplyProfile{}) })
+					})
 				})
 			}
 		}
+		// Band 2: View tabs, search, contextual actions, and inspector toggle.
 		u.Toolbar(c, func() {
 			tab := 0
 			if a.VisitorTab {
@@ -436,16 +494,27 @@ func (a *App) workspaceContent(c *u.Context) {
 				a.SelectedRow = -1
 				a.Selection.Clear()
 			}
+			if u.SearchField(c, &a.Search).Placeholder("搜索名称").Width(190).Bind(&a.SearchHandle).Changed() {
+				a.Selection.Clear()
+				a.SelectedRow = -1
+			}
 			u.Spacer(c)
+			if a.Selection.Len() > 0 {
+				u.Button(c, "启用所选").Disabled(a.Busy).OnClick(func() { a.BatchToggle(true) })
+				u.Button(c, "停用所选").Disabled(a.Busy).OnClick(func() { a.BatchToggle(false) })
+			}
 			addLabel := "添加隧道"
 			if a.VisitorTab {
 				addLabel = "添加访问者"
 			}
-			u.Button(c, addLabel).Disabled(!has || p.Mode == "raw" || a.Busy).OnClick(func() { a.EditTunnel(-1, a.VisitorTab) })
-			u.Button(c, "启用所选").Disabled(a.Busy || a.Selection.Len() == 0).OnClick(func() { a.BatchToggle(true) })
-			u.Button(c, "停用所选").Disabled(a.Busy || a.Selection.Len() == 0).OnClick(func() { a.BatchToggle(false) })
+			iconButton(c, addLabel, addIcon).Disabled(!has || p.Mode == "raw" || a.Busy).OnClick(func() { a.EditTunnel(-1, a.VisitorTab) })
 			u.MenuButton(c, "更多", a.entryMenu)
-		}).Padding(0, 16, 8, 16).Gap(8)
+			inspBtn := iconButton(c, "检查器", inspectorIcon).OnClick(func() { width, _ := c.Size(); a.ToggleInspector(width) })
+			if a.ShowInspector || a.CompactInspector {
+				inspBtn.Background(navActiveBg(theme.Dark)).TextColor(navActiveText(theme.Dark)).BorderColor(u.Transparent)
+			}
+		}).Padding(4, 16, 10, 16).Gap(8)
+		u.Divider(c)
 		a.contentPanes(c, a.ShowLogs && has, func() {
 			if has && p.Mode == "raw" {
 				u.Scroll(c).Grow(1).FillWidth().MinHeight(0).Children(func() {
@@ -557,14 +626,14 @@ func (a *App) tunnelTable(c *u.Context) {
 	showProfile := a.Selected == "all" || a.Selected == "attention"
 	cols := []u.TableColumn{
 		{Title: "名称", MinWidth: 110, Sortable: true},
-		{Title: "协议", Width: 64, Sortable: true},
-		{Title: localTitle, Width: 150},
-		{Title: remoteTitle, MinWidth: 110},
+		{Title: "协议", Width: 76, Sortable: true},
+		{Title: localTitle, Width: 156},
+		{Title: remoteTitle, MinWidth: 120},
 	}
 	if showProfile {
-		cols = append(cols, u.TableColumn{Title: "连接", Width: 100})
+		cols = append(cols, u.TableColumn{Title: "连接", Width: 108})
 	}
-	cols = append(cols, u.TableColumn{Title: "状态", Width: 96, Sortable: true})
+	cols = append(cols, u.TableColumn{Title: "状态", Width: 104, Sortable: true})
 	statusCol := len(cols) - 1
 	tableLabel := "隧道列表"
 	if a.VisitorTab {
@@ -612,12 +681,21 @@ func (a *App) tunnelTable(c *u.Context) {
 					}
 				}
 			}
-			el := u.Text(c, text).SingleLine()
-			if j == 2 || j == 3 {
-				el.Font("monospace")
-			}
-			if j == statusCol {
-				el.TextColor(statusTint(c.Theme(), r.Status, r.Err != ""))
+			switch j {
+			case 1:
+				protocolTag(c, text)
+			case statusCol:
+				tint := statusTint(c.Theme(), r.Status, r.Err != "")
+				hollow := r.Status == "已停止" || r.Status == "停用" || r.Status == "状态未确认" || r.Status == "状态已过期"
+				u.Row(c).AlignItems(u.Center).Gap(6).Children(func() {
+					statusDot(c, tint, hollow)
+					u.Text(c, text).SingleLine().TextColor(tint)
+				})
+			default:
+				el := u.Text(c, text).SingleLine()
+				if j == 2 || j == 3 {
+					el.Font("monospace").FontFeatures("tnum").FontSize(12.5)
+				}
 			}
 		}).Grow(1).FillWidth().FillHeight().MinHeight(0).Label(tableLabel)
 	})
@@ -682,8 +760,20 @@ func (a *App) tunnelEmptyState(c *u.Context) {
 		u.Button(c, "添加隧道").Disabled(a.Busy).OnClick(func() { a.EditTunnel(-1, false) })
 	})
 }
+func inspectorMetaRow(c *u.Context, label, value string, mono bool) {
+	theme := c.Theme()
+	u.Column(c).FillWidth().Gap(2).Children(func() {
+		u.Text(c, label).FontSize(11).TextColor(theme.TextMuted)
+		val := u.Text(c, value).FontSize(12.5).SingleLine()
+		if mono {
+			val.Font("monospace").FontFeatures("tnum")
+		}
+	})
+}
+
 func (a *App) inspector(c *u.Context) {
-	panel := u.Column(c.Key("inspector")).Width(inspectorWidth).Padding(16).Gap(12).Label("隧道检查器").Transition(paneTransition(c))
+	theme := c.Theme()
+	panel := u.Column(c.Key("inspector")).Width(inspectorWidth).MinHeight(0).Background(theme.Background).Label("隧道检查器").Transition(paneTransition(c))
 	if a.CompactInspector {
 		intro := panel.Timeline("compact-inspector-appear", u.TimelineOptions{Run: 1})
 		shown := intro.Tween(u.Tween{From: 0, To: 1, Duration: paneMotionDuration}, u.AtTime(0))
@@ -697,99 +787,140 @@ func (a *App) inspector(c *u.Context) {
 			if a.VisitorTab {
 				label = "选择一条访问者查看详情"
 			}
-			u.Text(c, label).TextColor(c.Theme().TextMuted)
+			u.Column(c).Grow(1).Center().Padding(16).Children(func() {
+				u.Text(c, label).FontSize(12.5).TextColor(theme.TextMuted)
+			})
 			return
 		}
 		r := rows[a.SelectedRow]
 		name := r.Tunnel.Name
-		if r.IsVisitor {
-			name = r.Visitor.Name
-		}
-		u.Text(c, name).FontSize(18).Bold()
-		u.Text(c, "连接："+r.Profile.Name)
-		u.Text(c, "状态："+r.Status).TextColor(statusTint(c.Theme(), r.Status, r.Err != ""))
-		if r.Err != "" {
-			u.Text(c, r.Err).TextColor(c.Theme().Danger).Wrap()
-		}
-		if !r.IsVisitor && r.Status == "已注册" {
-			u.Text(c, "注册成功表示服务器已接受这条隧道；外网能否访问请实际测试。").FontSize(12).TextColor(c.Theme().TextMuted).Wrap()
-		}
-		if r.IsVisitor && r.Status == "已连接" {
-			u.Text(c, "本地端口已打开；对方服务是否在线请实际访问测试。").FontSize(12).TextColor(c.Theme().TextMuted).Wrap()
-		}
-		u.Button(c, "编辑").Disabled(a.Busy).OnClick(func() {
-			a.Selected = r.Profile.ID
-			index := -1
-			if r.IsVisitor {
-				for i, v := range r.Profile.Visitors {
-					if v.ID == r.Visitor.ID {
-						index = i
-					}
-				}
-			} else {
-				for i, t := range r.Profile.Tunnels {
-					if t.ID == r.Tunnel.ID {
-						index = i
-					}
-				}
-			}
-			a.EditTunnel(index, r.IsVisitor)
-		})
-		if !r.IsVisitor {
-			remote := config.Remote(r.Tunnel, r.Profile)
-			if remote != "由服务端分配" && remote != "私密代理" {
-				u.Button(c, "复制远程地址").OnClick(func() { mygo.Clipboard.WriteText(remote) })
-			}
-			if r.Tunnel.Type != "udp" && r.Tunnel.Type != "sudp" {
-				u.Button(c, "检查本地端口").Disabled(a.Busy).OnClick(func() { addr := domain.Endpoint(r.Tunnel.LocalIP, r.Tunnel.LocalPort); a.TestEndpoint(addr) })
-			}
-		}
+		proto := strings.ToUpper(r.Tunnel.Type)
+		localLabel, localVal := "本地端点", domain.Endpoint(r.Tunnel.LocalIP, r.Tunnel.LocalPort)
+		remoteLabel, remoteVal := "远程端点", config.Remote(r.Tunnel, r.Profile)
 		enabled := r.Tunnel.Enabled
 		if r.IsVisitor {
+			name = r.Visitor.Name
+			proto = strings.ToUpper(r.Visitor.Type)
+			localLabel, localVal = "本地监听", domain.Endpoint(r.Visitor.BindAddr, r.Visitor.BindPort)
+			remoteLabel, remoteVal = "服务名称", r.Visitor.ServerName
 			enabled = r.Visitor.Enabled
 		}
-		label := "停用"
-		if !enabled {
-			label = "启用"
-		}
-		u.Button(c, label).Disabled(a.Busy && !a.toggleWaiting).OnClick(func() {
-			id := r.Tunnel.ID
-			if r.IsVisitor {
-				id = r.Visitor.ID
-			}
-			a.QueueTunnelToggle(r.Profile.ID, id, r.IsVisitor, !enabled)
+		u.Scroll(c).Grow(1).FillWidth().MinHeight(0).Children(func() {
+			u.Column(c).FillWidth().Padding(14, 16).Gap(10).Children(func() {
+				u.Column(c).FillWidth().Gap(6).Children(func() {
+					u.Text(c, name).FontSize(16).Bold().SingleLine()
+					u.Row(c).AlignItems(u.Center).Gap(6).Children(func() {
+						protocolTag(c, proto)
+						statusPill(c, r.Status, r.Err != "")
+					})
+				})
+				u.Column(c).FillWidth().Padding(10, 12).Gap(7).Radius(6).Background(theme.Surface).Border(1, theme.Border).Children(func() {
+					inspectorMetaRow(c, "所属连接", r.Profile.Name, false)
+					inspectorMetaRow(c, localLabel, localVal, true)
+					inspectorMetaRow(c, remoteLabel, remoteVal, true)
+					switchLabel := "已启用"
+					if !enabled {
+						switchLabel = "已停用"
+					}
+					inspectorMetaRow(c, "开关状态", switchLabel, false)
+				})
+				if r.Err != "" {
+					u.Box(c).FillWidth().Padding(8, 10).Radius(6).Background(dangerSoftBg(theme.Dark)).Border(1, dangerSoftBorder(theme.Dark)).Children(func() {
+						u.Text(c, r.Err).FontSize(12).TextColor(theme.Danger).Wrap()
+					})
+				}
+				if !r.IsVisitor && r.Status == "已注册" {
+					u.Text(c, "注册成功表示服务器已接受这条隧道；外网能否访问请实际测试。").FontSize(11.5).TextColor(theme.TextMuted).Wrap()
+				}
+				if r.IsVisitor && r.Status == "已连接" {
+					u.Text(c, "本地端口已打开；对方服务是否在线请实际访问测试。").FontSize(11.5).TextColor(theme.TextMuted).Wrap()
+				}
+				u.Divider(c)
+				u.Row(c).FillWidth().Gap(8).Children(func() {
+					u.Button(c, "编辑").Grow(1).Disabled(a.Busy).OnClick(func() {
+						a.Selected = r.Profile.ID
+						index := -1
+						if r.IsVisitor {
+							for i, v := range r.Profile.Visitors {
+								if v.ID == r.Visitor.ID {
+									index = i
+								}
+							}
+						} else {
+							for i, t := range r.Profile.Tunnels {
+								if t.ID == r.Tunnel.ID {
+									index = i
+								}
+							}
+						}
+						a.EditTunnel(index, r.IsVisitor)
+					})
+					toggleLabel := "停用"
+					if !enabled {
+						toggleLabel = "启用"
+					}
+					u.Button(c, toggleLabel).Grow(1).Disabled(a.Busy && !a.toggleWaiting).OnClick(func() {
+						id := r.Tunnel.ID
+						if r.IsVisitor {
+							id = r.Visitor.ID
+						}
+						a.QueueTunnelToggle(r.Profile.ID, id, r.IsVisitor, !enabled)
+					})
+				})
+				if !r.IsVisitor {
+					remote := config.Remote(r.Tunnel, r.Profile)
+					if remote != "由服务端分配" && remote != "私密代理" {
+						u.Button(c, "复制远程地址").FillWidth().OnClick(func() { mygo.Clipboard.WriteText(remote) })
+					}
+					if r.Tunnel.Type != "udp" && r.Tunnel.Type != "sudp" {
+						u.Button(c, "检查本地端口").FillWidth().Disabled(a.Busy).OnClick(func() { addr := domain.Endpoint(r.Tunnel.LocalIP, r.Tunnel.LocalPort); a.TestEndpoint(addr) })
+					}
+				}
+			})
 		})
 	})
 }
 func (a *App) logView(c *u.Context) {
-	panel := u.Column(c.Key("log-panel")).Grow(1).FillWidth().MinHeight(0).Padding(8, 16).Gap(8).Label("日志面板")
+	theme := c.Theme()
+	panel := u.Column(c.Key("log-panel")).Grow(1).FillWidth().MinHeight(0).Background(theme.Background).Label("日志面板")
 	intro := panel.Timeline("log-appear", u.TimelineOptions{Run: 1})
 	shown := intro.Tween(u.Tween{From: 0, To: 1, Duration: paneMotionDuration}, u.AtTime(0))
 	panel.Opacity(shown).Translate(0, (1-shown)*4)
 	panel.Children(func() {
-		u.Row(c).Gap(8).Children(func() {
-			u.Text(c, "日志").Bold()
-			u.Select(c, &a.LogLevel, []string{"全部", "错误", "警告", "信息", "调试", "跟踪"}).Width(96)
+		u.Row(c).FillWidth().Padding(6, 14).Gap(8).AlignItems(u.Center).Background(theme.Surface).Children(func() {
+			u.Text(c, "日志").FontSize(12).FontWeight(600)
+			u.Select(c, &a.LogLevel, []string{"全部", "错误", "警告", "信息", "调试", "跟踪"}).Width(92)
 			u.SearchField(c, &a.LogSearch).Placeholder("过滤日志").Grow(1).OnChange(a.queueLogSearch)
 			a.logFilters(c)
 			u.Checkbox(c, &a.LogPaused, "暂停跟随")
 			u.Button(c, "复制").OnClick(a.CopyLogs)
 			u.Button(c, "导出").OnClick(a.ExportLogs)
 		})
+		u.Divider(c)
 		lines := a.filteredLogs()
 		if _, _, err := a.logTimeBounds(); err != nil {
-			u.Text(c, err.Error()).TextColor(c.Theme().Danger).Wrap()
+			u.Text(c, err.Error()).FontSize(12).TextColor(theme.Danger).Padding(6, 14, 0, 14).Wrap()
 		}
 		if a.LogTunnel != "" && a.LogTunnel != "全部日志" {
 			if _, valid := a.logTunnelTag(); !valid {
-				u.Text(c, "关联对象已变更，请重新选择或重置筛选").TextColor(c.Theme().Danger).Wrap()
+				u.Text(c, "关联对象已变更，请重新选择或重置筛选").FontSize(12).TextColor(theme.Danger).Padding(6, 14, 0, 14).Wrap()
 			}
 		}
 		a.LogList.Key = func(i int) any { return lines[i].Seq }
 		a.LogList.FollowEnd = !a.LogPaused
 		u.List(c.Key("logs"), &a.LogList, len(lines), func(i int) {
 			l := lines[i]
-			u.Text(c, l.Time.Format("15:04:05")+"  "+l.Text).Font("monospace").FontSize(12).SingleLine().Selectable()
+			lineColor := theme.Text
+			switch l.Level {
+			case "error":
+				lineColor = theme.Danger
+			case "warn":
+				lineColor = theme.Warning
+			}
+			u.Row(c).Padding(0, 14).Gap(10).AlignItems(u.Center).Children(func() {
+				u.Text(c, l.Time.Format("15:04:05")).Font("monospace").FontFeatures("tnum").FontSize(11.5).TextColor(theme.TextMuted).SingleLine().Shrink(0)
+				u.Text(c, l.Text).Font("monospace").FontSize(12).TextColor(lineColor).SingleLine().Selectable().Grow(1)
+			})
 		}).Grow(1).Label("连接日志")
 	})
 }
@@ -1207,10 +1338,13 @@ func (a *App) ExportLogs() {
 }
 
 func (a *App) cores(c *u.Context) {
-	u.Column(c).Fill().Padding(24).Gap(16).Children(func() {
-		u.Text(c, "frpc 版本").FontSize(20).Bold()
-		u.Text(c, "每个连接固定使用一个版本；新下载的版本不会影响正在运行的连接。").TextColor(c.Theme().TextMuted).Wrap()
-		u.Row(c).Gap(8).Children(func() {
+	theme := c.Theme()
+	u.Column(c).Fill().Background(theme.Background).Children(func() {
+		u.Column(c).FillWidth().Padding(16, 20, 12, 20).Gap(4).Children(func() {
+			u.Text(c, "frpc 内核版本").FontSize(18).Bold()
+			u.Text(c, "每个连接固定使用一个版本；新下载的版本不会影响正在运行的连接。").FontSize(12.5).TextColor(theme.TextMuted).Wrap()
+		})
+		u.Row(c).FillWidth().Padding(0, 20, 12, 20).Gap(8).AlignItems(u.Center).Children(func() {
 			if len(a.CoreReleases) > 0 {
 				u.Select(c, &a.CoreVersion, a.CoreReleases).Width(150).Label("版本")
 			} else {
@@ -1225,32 +1359,37 @@ func (a *App) cores(c *u.Context) {
 					}
 				})
 			}
+			u.Spacer(c)
 			u.Button(c, "使用自定义文件").Disabled(a.Busy || a.CoreBusy).OnClick(a.CustomCoreDialog)
 		})
-		u.Scroll(c).Grow(1).Children(func() {
+		u.Divider(c)
+		u.Scroll(c).Grow(1).Padding(8, 20).Children(func() {
 			if len(a.State.Cores) == 0 {
-				u.Text(c, "正在准备内置版本").TextColor(c.Theme().TextMuted)
+				u.Text(c, "正在准备内置版本").TextColor(theme.TextMuted).Padding(12, 0)
 			}
 			for _, co := range a.State.Cores {
-				u.Row(c.Key(co.ID)).Padding(12, 0).Gap(12).Children(func() {
-					u.Column(c).Grow(1).Gap(4).Children(func() {
-						u.Text(c, "frpc "+co.Version).Bold()
-						u.Text(c, a.coreDescription(co.ID)).FontSize(12).TextColor(c.Theme().TextMuted)
-						u.Text(c, co.Path).Font("monospace").FontSize(12).SingleLine().TextColor(c.Theme().TextMuted)
+				u.Row(c.Key(co.ID)).Padding(12, 0).Gap(12).AlignItems(u.Center).Children(func() {
+					u.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+						u.Row(c).AlignItems(u.Center).Gap(8).Children(func() {
+							u.Text(c, "frpc "+co.Version).Font("monospace").FontWeight(600)
+							if co.Certified && a.State.Settings.DefaultCoreID == co.ID {
+								u.Box(c).Padding(2, 7).Radius(10).Background(navActiveBg(theme.Dark)).Children(func() {
+									u.Text(c, "新连接默认").FontSize(11).FontWeight(500).TextColor(navActiveText(theme.Dark))
+								})
+							}
+						})
+						u.Text(c, a.coreDescription(co.ID)).FontSize(12).TextColor(theme.TextMuted)
+						u.Text(c, co.Path).Font("monospace").FontSize(11.5).SingleLine().TextColor(theme.TextMuted)
 					})
-					if co.Certified {
-						if a.State.Settings.DefaultCoreID == co.ID {
-							u.Text(c, "新连接默认").FontSize(12).TextColor(c.Theme().TextMuted)
-						} else {
-							u.Button(c, "设为新连接默认").Disabled(a.Busy).OnClick(func() {
-								id := co.ID
-								cmd := app.GlobalCommand{OperationID: domain.NewID(), ExpectedRevision: a.State.CoreRevision, Action: app.SetDefaultCore{ID: id}}
-								a.Do("设置默认版本", func(ctx context.Context) error { _, err := a.Controller.ExecuteGlobal(ctx, cmd); return err }, nil)
-							})
-						}
+					if co.Certified && a.State.Settings.DefaultCoreID != co.ID {
+						u.Button(c, "设为新连接默认").Disabled(a.Busy).OnClick(func() {
+							id := co.ID
+							cmd := app.GlobalCommand{OperationID: domain.NewID(), ExpectedRevision: a.State.CoreRevision, Action: app.SetDefaultCore{ID: id}}
+							a.Do("设置默认版本", func(ctx context.Context) error { _, err := a.Controller.ExecuteGlobal(ctx, cmd); return err }, nil)
+						})
 					}
 					if !co.Bundled {
-						u.Button(c, "删除").Disabled(a.Busy).OnClick(func() {
+						u.Button(c, "删除").Disabled(a.Busy).TextColor(theme.Danger).OnClick(func() {
 							id := co.ID
 							result, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: a.Window, Type: mygo.MessageWarning, Message: "删除这个 frpc 版本？", Detail: "只删除应用内的文件；被连接、回收区或快照引用的版本会保留。", Buttons: []string{"取消", "删除"}, DefaultButton: 0, CancelButton: 0, DestructiveButtons: []int{1}})
 							if err == nil && result.Button == 1 {
@@ -1263,7 +1402,7 @@ func (a *App) cores(c *u.Context) {
 				u.Divider(c)
 			}
 		})
-		u.Text(c, "内置版本可离线使用；未认证的版本只能编辑原文。").FontSize(12).TextColor(c.Theme().TextMuted)
+		u.Text(c, "内置版本可离线使用；未认证的版本只能编辑原文。").FontSize(11.5).TextColor(theme.TextMuted).Padding(8, 20, 12, 20)
 	})
 }
 func (a *App) CustomCoreDialog() {
